@@ -1,0 +1,75 @@
+# Vòng phản hồi RBT: sổ rủi ro -> danh sách chọn -> kiểm thử giao diện -> JUnit -> phản hồi.
+# Tệp này đã được viết và kiểm tra cú pháp ở máy cục bộ, CHƯA có lượt chạy nào trên GitHub.
+name: RBT - vong phan hoi
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "1_HoSo_KiemThu_RBT/**"      # sổ rủi ro thay đổi thì danh sách chọn được sinh lại
+      - "4_VongPhanHoi_RBT/**"
+  pull_request:
+  schedule:
+    - cron: "0 19 * * 0"             # hồi quy đầy đủ hằng tuần
+  workflow_dispatch:
+    inputs:
+      che_do:
+        description: "select = theo ngưỡng rủi ro, all = chạy toàn bộ ca tự động"
+        type: choice
+        options: [select, all]
+        default: select
+      sut_ref:
+        description: "Phiên bản giao diện cần kiểm thử"
+        default: "256dfebd0460e2a5c93b372e479f6d2b11a3c4f3"
+
+permissions:
+  contents: read
+
+env:
+  SUT_COMMIT: ${{ inputs.sut_ref || '256dfebd0460e2a5c93b372e479f6d2b11a3c4f3' }}
+  CHE_DO: ${{ inputs.che_do || (github.event_name == 'schedule' && 'all') || 'select' }}
+
+jobs:
+  vong-phan-hoi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tải giao diện cần kiểm thử
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ vars.SUT_REPOSITORY || 'hhnn999/DATN_NguyenVietHoang_2121050824' }}
+          ref: ${{ env.SUT_COMMIT }}
+          path: sut
+          sparse-checkout: social-ui
+          token: ${{ secrets.SUT_READ_TOKEN || github.token }}
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.10" }
+      - uses: actions/setup-node@v7
+        with: { node-version: "22" }
+      - name: Cài đặt
+        run: |
+          pip install playwright==1.65.1 pytest==9.2.0 openpyxl==3.1.5
+          playwright install --with-deps chromium
+          npm ci --prefix sut/social-ui
+      - name: Khởi động giao diện
+        run: |
+          cd sut/social-ui
+          nohup npx vite --port 5173 --strictPort --host localhost > "$RUNNER_TEMP/vite.log" 2>&1 &
+          for i in $(seq 60); do curl -sf http://localhost:5173 > /dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/vite.log"; exit 1
+      - name: Chạy vòng phản hồi
+        working-directory: 4_VongPhanHoi_RBT
+        run: python dong_vong.py --tap mo_rong --che_do "$CHE_DO" --ra ket_qua_ci
+      - name: Tóm tắt
+        if: always()
+        run: |
+          [ -f 4_VongPhanHoi_RBT/ket_qua_ci/manifest.json ] || exit 0
+          { echo '```json'; cat 4_VongPhanHoi_RBT/ket_qua_ci/manifest.json; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Lưu minh chứng
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rbt-vong-phan-hoi-${{ github.run_id }}
+          path: 4_VongPhanHoi_RBT/ket_qua_ci/
+          retention-days: 90
